@@ -64,12 +64,13 @@ class Widget:
         self.dpi = root.winfo_fpixels("1i") / 96.0
         self.k = 1.0
         self.fonts: dict[str, tkfont.Font] = {}
-        for widget in (root, self.canvas):
-            widget.bind("<ButtonPress-1>", self.on_press)
-            widget.bind("<B1-Motion>", self.on_drag)
-            widget.bind("<ButtonRelease-1>", self.on_release)
-            widget.bind("<Button-3>", self.show_menu)
-            widget.bind("<Double-Button-1>", lambda _e: self.collector.refresh())
+        # Mouse bindings on the canvas only: it fills the window, and a toplevel binding would fire
+        # a second time for the same click (the toplevel is in every child's bindtags).
+        self.canvas.bind("<ButtonPress-1>", self.on_press)
+        self.canvas.bind("<B1-Motion>", self.on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self.on_release)
+        self.canvas.bind("<Button-3>", self.show_menu)
+        self.canvas.bind("<Double-Button-1>", lambda _e: self.collector.refresh())
         root.bind("<Escape>", lambda _e: self.to_widget() if self.cfg["mode"] == "screen" else None)
         if place_on and self.cfg["mode"] == "widget":
             mon = self.monitor(place_on)
@@ -259,6 +260,8 @@ class Widget:
         y = self.draw_header(snap, pad, pad, width - 2 * pad, now)
         providers = snap["providers"]
         if self.screen:
+            if not providers:
+                return
             # One row of cards on wide screens, a 2-column grid on narrow ones.
             gap = self.px(14)
             cols = len(providers) if width / self.dpi >= 1500 else 2
