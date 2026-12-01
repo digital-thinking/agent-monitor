@@ -113,3 +113,7 @@ py -3.12 -m unittest discover -s tests
 ```
 
 The tests use synthetic fixtures only.
+
+## License
+
+[MIT](LICENSE)
