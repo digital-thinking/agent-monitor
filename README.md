@@ -1,12 +1,87 @@
-# Agent Monitor
+# Agent Monitor: an old Kindle Fire as a wall display for your AI coding agents
 
-A small always-on-top desktop widget for Windows. It shows the plan usage of **Claude Code**, **Codex** and
-**Google Antigravity (agy)**, and which agents are running right now in those tools and in **Ollama**. It can
-also run fullscreen on a second monitor.
+Hang an old Kindle Fire on the wall and see from across the room how much of your **Claude Code**, **Codex** and
+**Google Antigravity** plan is left, and which agents are working, waiting for you or idle. The Kindle needs no app,
+no root and no server: a Windows PC drives it over USB with adb. The same numbers are also a desktop widget, with a
+mini mode that shows just the usage bars.
 
-Python 3.12 standard library only (tkinter + ctypes); no packages to install.
+![An old Kindle Fire HD on the wall showing Claude Code, Codex and Antigravity usage limits and the agents running right now](docs/kindle.png)
 
-## Start
+<sub>Kindle Fire HD 8.9" (2012). The sessions and numbers in the screenshots are made up.</sub>
+
+## Turn a Kindle Fire into an agent monitor
+
+**You need:** a Kindle Fire with its USB cable, and a Windows PC with Python 3.12 and adb. Tested on a Kindle Fire HD
+8.9" (2012, Android 4.0). Other Fire and Android tablets are untested; the Kindle's browser has to be able to open a
+page from the tablet's own storage, which newer Android versions may not allow.
+
+1. **On the Kindle** (menu names differ between models; these are the Fire HD 8.9's):
+   - Settings → Security → **Enable ADB**: on
+   - Settings → Display → **Screen timeout**: never
+   - keep Wi-Fi on (no data goes over it, but without it Silk may cover the page with a "no network" dialog)
+2. **On the PC**:
+   ```powershell
+   winget install Python.Python.3.12
+   winget install Google.PlatformTools
+   git clone https://github.com/digital-thinking/agent-monitor
+   cd agent-monitor
+   ```
+3. Plug the Kindle in by USB. If it asks whether to allow USB debugging, allow it.
+4. Start it:
+   ```powershell
+   .\start.cmd --kindle                        # desktop widget + Kindle (--kindle is remembered)
+   py -3.12 -m agent_monitor --no-window       # only the Kindle, in this console; Ctrl+C stops
+   ```
+5. On the Kindle, tap Silk's **full-screen** button once to hide the address bar.
+
+For the Claude numbers, add the statusline wrapper once ([Claude usage](#setup-for-claude-usage)). Codex, Antigravity
+and Ollama need no setup. To start everything at login: `scripts\install-autostart.ps1`.
+
+### What the Kindle shows
+
+- One column per tool, with the tool's name set into the frame.
+- Each usage window (5-hour, weekly) as a thick bar with a large percentage (amber from 75 %, red from 90 %) and the
+  time until it resets. The white tick marks **even pace**: left of it you have budget to spare.
+- The agents: green square = working (with a blinking cursor), amber = waiting for you, grey = idle; what each one is
+  doing right now and in which folder.
+- Ollama gets a column only while a model is loaded or it served requests in the last 30 minutes.
+- The PC's clock, and how many agents are working and waiting.
+
+### How it works
+
+The page is a file on the Kindle (`/sdcard/agent-monitor/index.html`), opened in its Silk browser. Every 10 s the PC
+renders the current numbers into `frame.js` and copies it over with adb; the page reads it every 3 s.
+
+- **No network server:** Android 4.0 cannot reach a server on the PC over USB (no `adb reverse`), and a server on
+  the LAN would need a firewall rule and would show your prompts and project names to the whole network.
+- **The PC's clock:** all times are computed on the PC; the Kindle's clock can be off.
+- **Unattended:** if updates stop (PC asleep, widget closed, cable out), the page dims and says for how long. When
+  the Kindle comes back, the page is opened again. Silk's memory stayed flat in testing.
+
+### Troubleshooting
+
+The widget's right-click menu shows the Kindle's state next to **Show on Kindle**:
+
+| State | What to do |
+|---|---|
+| adb not found | `winget install Google.PlatformTools`, or set `adb` in the [settings](#settings) |
+| no Kindle connected | check the cable and that ADB is on |
+| allow USB debugging on the Kindle | confirm the prompt on the Kindle |
+| no Kindle among the adb devices | another Android device is connected; set `kindle_device` to the Kindle's serial (`adb devices`) |
+| showing; set the Kindle's screen timeout to never | the screen would go dark after a while |
+
+"No update from the PC" on the Kindle: the widget is not running, **Show on Kindle** is off, or the cable is out.
+
+**Other Android tablets:** only Amazon devices are picked automatically, so a phone that is charging over USB is
+never taken over. For another device, set `kindle_device` to its adb serial; the page opens in Silk if it is
+installed, otherwise in the default browser.
+
+## Desktop widget
+
+<img src="docs/widget.png" width="270" alt="Agent Monitor desktop widget with Claude, Codex, Antigravity and Ollama"> &nbsp; <img src="docs/mini.png" width="280" alt="Mini mode: only the 5-hour and weekly bars">
+
+A small always-on-top widget for Windows with the same numbers, plus Ollama. It can also run fullscreen on a second
+monitor. Python 3.12 standard library only (tkinter + ctypes); no packages to install.
 
 ```powershell
 .\start.cmd                         # widget, no console window
@@ -26,25 +101,6 @@ Double-clicking `agent-monitor.pyw` starts the widget as well. Only one widget r
 Start at login (opt-in): `scripts\install-autostart.ps1` (extra arguments are passed on, e.g. `--screen --monitor 2`);
 undo with `scripts\uninstall-autostart.ps1`.
 
-## Show it on a Kindle Fire
-
-An old Kindle Fire (tested: Kindle Fire HD 8.9", Android 4.0) can hang on the wall as a second screen for the
-monitor. It shows one column per tool with large numbers; Ollama gets a column only while a model is loaded or it
-served requests in the last `recent_minutes`.
-
-1. On the Kindle (menu names differ between models): Settings → Security → Enable ADB on; Settings → Display →
-   Screen timeout → Never; keep Wi-Fi on (without it Silk may cover the page with a "no network" dialog).
-2. On the PC: `winget install Google.PlatformTools` (adb).
-3. Connect the Kindle by USB and start with `.\start.cmd --kindle` (remembered), or switch on **Show on Kindle** in
-   the widget's menu. `py -3.12 -m agent_monitor --no-window` shows it on the Kindle without the desktop widget.
-
-The widget opens the page in Silk on the Kindle and pushes a new frame every 10 s. The page lives on the Kindle
-(`/sdcard/agent-monitor`) and the frames go over adb, so nothing listens on the network; all times come from the PC,
-not the Kindle's clock. If the frames stop (widget closed, cable out) the page dims and says so. When the Kindle
-comes back, the page is opened again. Tap Silk's full-screen button once on the Kindle to hide its address bar. The
-menu item shows the Kindle's status, e.g. "no Kindle connected". Only Amazon devices are picked automatically; set
-`kindle_device` for another Android device.
-
 ## Setup for Claude usage
 
 Claude's plan usage reaches the widget through the statusline. Put the wrapper in front of your statusline command
@@ -62,11 +118,8 @@ Ollama are found on `PATH` and in their usual folders.
 
 ## What it shows
 
-One card per tool. Each card has its usage windows (where the tool has any), then its sessions:
-
-- ● green: working
-- ● amber: waiting (e.g. a long command, an approval)
-- ● grey: idle
+One card per tool (one column on the Kindle). Each has its usage windows (where the tool has any), then its
+sessions: green = working, amber = waiting (e.g. a long command, an approval), grey = idle.
 
 | Tool | Usage | Activity |
 |---|---|---|
@@ -75,8 +128,8 @@ One card per tool. Each card has its usage windows (where the tool has any), the
 | Antigravity | per model group, 5-hour and weekly %, **live** | conversations changed in the last 30 min, with their first prompt |
 | Ollama | none (local) | loaded models, GPU share and size, whether each is generating; recent requests |
 
-The thin vertical tick on a usage bar marks **even pace**: where usage would be if the window's budget were
-spent evenly up to now. A bar left of the tick has budget to spare; right of it is spending faster than even.
+The tick on a usage bar marks **even pace**: where usage would be if the window's budget were spent evenly up to now.
+A bar left of the tick has budget to spare; right of it is spending faster than even.
 
 ## Where the numbers come from
 
@@ -121,6 +174,7 @@ Local data is read every 15 s; Codex every 5 min; agy every 10 min.
 | `monitor` | `null` | monitor number for fullscreen (`null`: the last external monitor) |
 | `x`, `y` | `null` | widget position (`null`: top right of the primary monitor) |
 | `topmost`, `opacity`, `size`, `width` | `true`, `1.0`, `1.0`, `360` | look |
+| `mini` | `false` | widget shows only the 5-hour and weekly bars (menu: Mini) |
 | `activity_interval_s` | `15` | local reads |
 | `codex_interval_s`, `agy_interval_s` | `300`, `600` | live usage calls |
 | `recent_minutes` | `30` | how long finished Codex / agy conversations stay listed |
