@@ -13,11 +13,16 @@ DEFAULTS = {
     "opacity": 1.0,
     "size": 1.0,                 # text and layout scale
     "width": 360,                # widget width at size 1.0, in 96-dpi pixels
+    "mini": False,               # widget shows only the 5-hour and weekly bars of each tool
     "activity_interval_s": 15,   # local files: sessions, threads, conversations, Claude snapshot
     "codex_interval_s": 300,     # spawns `codex app-server` for live limits
     "agy_interval_s": 600,       # spawns `agy -p /usage`
     "recent_minutes": 30,        # how long finished Codex/agy conversations stay listed
     "max_agents": 5,             # rows per tool in widget mode
+    "kindle": False,             # also show the monitor on a Kindle Fire over adb
+    "kindle_interval_s": 10,     # how often a new frame is pushed to the Kindle
+    "kindle_device": None,       # adb serial; None = the first Amazon device adb lists
+    "adb": None,                 # path to adb.exe; None = PATH, then the usual install folders
 }
 
 

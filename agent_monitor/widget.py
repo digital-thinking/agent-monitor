@@ -15,43 +15,20 @@ from collections import OrderedDict
 from datetime import datetime
 
 from . import config, monitors
-from .model import IDLE, WAITING, WORKING, Agent, Provider, Window, fmt_span
+from .model import (IDLE, WORKING, Agent, Provider, Window, agent_name, agent_side, fmt_span, main_windows, pace,
+                    summary, window_text)
+from .theme import ACCENT, BG, CARD, DIM, GREEN, GREEN_HALO, LINE, MUTED, RED, STATE_COLOR, TEXT, TRACK, bar_color
 
 log = logging.getLogger(__name__)
 
-BG = "#0f1115"
-CARD = "#181b21"
-LINE = "#262a32"
-TEXT = "#e8eaef"
-MUTED = "#9aa2b1"
-DIM = "#646c7a"
-TRACK = "#2a2e37"
-GREEN = "#3ddc97"
-GREEN_HALO = "#1d5e47"
-AMBER = "#f2b33d"
-RED = "#f0555c"
-ACCENT = {"claude": "#e08a6b", "codex": "#36c2a6", "agy": "#77a6ff", "ollama": "#d9d4c7"}
-STATE_COLOR = {WORKING: GREEN, WAITING: AMBER}
-
-
-def summary(p: Provider) -> str:
-    agents = p.activity.agents
-    if not agents:
-        return p.activity.empty_text or ("nothing recent" if p.activity.processes else "not running")
-    counts = OrderedDict((s, 0) for s in (WORKING, WAITING, IDLE))
-    subs = 0
-    for a in agents:
-        counts[a.state] = counts.get(a.state, 0) + 1
-        subs += sum(1 for c in a.children if c.state != IDLE)
-    parts = [f"{n} {s}" for s, n in counts.items() if n]
-    if subs:
-        parts.append(f"{subs} sub")
-    return " · ".join(parts)
+MINI_WIDTH = 280  # mini widget width at size 1.0, in 96-dpi pixels
+MINI_NAMES = {"agy": "agy"}  # row labels in the mini widget, where the title is too long
 
 
 class Widget:
-    def __init__(self, root: tk.Tk, collector, cfg: dict, place_on: int | None = None):
+    def __init__(self, root: tk.Tk, collector, cfg: dict, place_on: int | None = None, mirror=None):
         self.root, self.collector, self.cfg = root, collector, cfg
+        self.mirror = mirror  # kindle.Mirror, switched on and off from the menu
         self.frame = 0
         self.size: tuple[int, int] | None = None
         self.drag: tuple[int, int] | None = None
@@ -97,7 +74,7 @@ class Widget:
         return mons[-1]  # default: the last external monitor, or the only one
 
     def corner(self, mon: monitors.Monitor, k: float) -> tuple[int, int]:
-        width = int(round(self.cfg["width"] * self.dpi * k))
+        width = int(round((MINI_WIDTH if self.cfg["mini"] else self.cfg["width"]) * self.dpi * k))
         margin = int(round(16 * self.dpi))
         return mon.work_x + mon.work_width - width - margin, mon.work_y + margin
 
@@ -172,6 +149,14 @@ class Widget:
         self.save()
         self.apply_mode()
 
+    def set_kindle(self, on: bool) -> None:
+        self.cfg["kindle"] = bool(on)
+        self.save()
+        if on:
+            self.mirror.start()
+        else:
+            self.mirror.stop()
+
     def show_menu(self, event) -> None:
         menu = tk.Menu(self.root, tearoff=0)
         menu.add_command(label="Refresh now", command=self.collector.refresh)
@@ -187,6 +172,10 @@ class Widget:
         if self.cfg["mode"] == "screen":
             menu.add_command(label="Back to widget (Esc)", command=self.to_widget)
         menu.add_separator()
+        if self.cfg["mode"] == "widget":
+            self.vars["mini"] = tk.BooleanVar(value=bool(self.cfg["mini"]))
+            menu.add_checkbutton(label="Mini (only the usage bars)", variable=self.vars["mini"],
+                                 command=lambda: self.set("mini", self.vars["mini"].get()))
         self.vars["topmost"] = tk.BooleanVar(value=bool(self.cfg["topmost"]))
         menu.add_checkbutton(label="Always on top", variable=self.vars["topmost"],
                              command=lambda: self.set("topmost", self.vars["topmost"].get()))
@@ -200,6 +189,11 @@ class Widget:
                 sub.add_radiobutton(label=text, value=value, variable=self.vars[key],
                                     command=lambda k=key, v=value: self.set(k, v))
             menu.add_cascade(label=label, menu=sub)
+        if self.mirror:
+            self.vars["kindle"] = tk.BooleanVar(value=bool(self.cfg["kindle"]))
+            label = "Show on Kindle" + (f"  ({self.mirror.status})" if self.cfg["kindle"] else "")
+            menu.add_checkbutton(label=label, variable=self.vars["kindle"],
+                                 command=lambda: self.set_kindle(self.vars["kindle"].get()))
         menu.add_separator()
         menu.add_command(label="Open settings folder", command=lambda: os.startfile(config.state_dir()))
         menu.add_command(label="Quit", command=self.root.destroy)
@@ -252,6 +246,9 @@ class Widget:
         c.delete("all")
         snap = self.collector.snapshot()
         now = time.time()
+        if self.cfg["mini"] and not self.screen:
+            self.fit(self.px(MINI_WIDTH), int(self.draw_mini(snap, now)))
+            return
         pad = self.px(10)
         if self.screen:
             _x, _y, width, height = self.screen
@@ -276,7 +273,11 @@ class Widget:
         for p in providers:
             y = self.draw_provider(p, pad, y, width - 2 * pad, now, max_agents=int(self.cfg["max_agents"])) \
                 + self.px(8)
-        size = (width, int(y - self.px(8) + pad))
+        self.fit(width, int(y - self.px(8) + pad))
+
+    def fit(self, width: int, height: int) -> None:
+        """Resize the widget window to its content."""
+        size = (width, height)
         if size != self.size and not self.drag:
             self.size = size
             # Grow downwards from the chosen position, but never past the bottom of the work area.
@@ -287,6 +288,52 @@ class Widget:
             if mon:
                 top = max(mon.work_y, min(top, mon.work_y + mon.work_height - size[1]))
             self.root.geometry(f"{size[0]}x{size[1]}+{x}+{top}")
+
+    def draw_mini(self, snap: dict, now: float) -> float:
+        """Mini widget: the 5-hour and weekly bar of each tool, one row per tool. Returns the height."""
+        pad, gap = self.px(10), self.px(12)
+        rows = [(p, main_windows(p.usage)) for p in snap["providers"] if p.has_usage]
+        if not rows:
+            self.text(pad, pad, "loading…", "small", DIM)
+            return pad + self.lh("small") + pad
+        names = [MINI_NAMES.get(p.key, p.title) for p, _wins in rows]
+        label_w = max(self.fonts["small_bold"].measure(name) for name in names) + gap
+        pct_w = self.fonts["small_bold"].measure("100%")
+        col_w = (self.px(MINI_WIDTH) - 2 * pad - label_w - gap) / 2
+        x0 = pad + label_w
+        y = self.px(6)
+        for i, caption in enumerate(("5-hour", "weekly")):
+            self.text(x0 + i * (col_w + gap), y, caption, "small", DIM)
+        y += self.lh("small") + self.px(1)
+        for (p, wins), name in zip(rows, names):
+            accent = ACCENT.get(p.key, TEXT)
+            self.text(pad, y, name, "small_bold", accent)
+            if not wins:
+                self.text(x0, y, "no usage data" if p.usage_error else "loading…", "small", DIM)
+            for i, win in enumerate(wins):
+                self.draw_mini_bar(win, x0 + i * (col_w + gap), y, col_w, pct_w, accent, now)
+            y += self.lh("small_bold") + self.px(4)
+        return y - self.px(4) + pad
+
+    def draw_mini_bar(self, win: Window, x, y, w, pct_w, accent, now) -> None:
+        used = win.used or 0.0
+        ok = win.state == "ok"
+        bar = max(3, self.px(6))
+        bw = w - pct_w - self.px(6)
+        top = y + (self.lh("small_bold") - bar) / 2
+        self.round_rect(x, top, x + bw, top + bar, bar / 2, fill=TRACK, outline="")
+        if ok and used > 0:
+            self.round_rect(x, top, x + max(bar, bw * min(used, 100) / 100), top + bar, bar / 2,
+                            fill=bar_color(used, accent), outline="")
+        elapsed = pace(win, now)
+        if elapsed is not None:
+            mx = x + bw * elapsed
+            self.canvas.create_line(mx, top - self.px(2), mx, top + bar + self.px(2), fill=MUTED,
+                                    width=max(1, self.px(1.5)))
+        # A window that rolled over since the reading has an unknown new value.
+        text = "–" if win.state == "reset" else f"{used:.0f}%"
+        color = (TEXT if used < 75 else bar_color(used, accent)) if ok else DIM
+        self.text(x + w, y, text, "small_bold", color, anchor="ne")
 
     def draw_header(self, snap: dict, x, y, w, now) -> float:
         """Title, number of working agents, refresh state and the clock."""
@@ -394,16 +441,8 @@ class Widget:
 
     def draw_window(self, win: Window, x, y, w, accent, now) -> float:
         c = self.canvas
-        label = {"5h": "5-hour", "7d": "Weekly"}.get(win.label, win.label)
-        if win.group:
-            label = f"{win.group} · {label}"
+        label, right = window_text(win, now)
         used = win.used or 0.0
-        if win.state == "untouched":
-            right = "0% · not started"
-        elif win.state == "reset":
-            right = f"reset {fmt_span(now - win.resets_at)} ago · was {used:.0f}%"
-        else:
-            right = f"{used:.0f}%" + (f"  ·  resets in {fmt_span(win.resets_at - now)}" if win.resets_at else "")
         right_w = self.fonts["small_bold"].measure(right) + self.px(8)
         self.text(x, y, label, "small", MUTED, width=w - right_w)
         self.text(x + w, y, right, "small_bold", TEXT if win.state == "ok" else MUTED, anchor="ne")
@@ -411,14 +450,12 @@ class Widget:
         bar = max(3, self.px(6))
         self.round_rect(x, y, x + w, y + bar, bar / 2, fill=TRACK, outline="")
         if win.state == "ok" and used > 0:
-            fill = RED if used >= 90 else AMBER if used >= 75 else accent
-            self.round_rect(x, y, x + max(bar, w * min(used, 100) / 100), y + bar, bar / 2, fill=fill, outline="")
-        if win.state == "ok" and win.resets_at and win.minutes:
-            # Pace marker: where usage would be if spent evenly over the window.
-            elapsed = 1 - (win.resets_at - now) / (win.minutes * 60)
-            if 0 < elapsed < 1:
-                mx = x + w * elapsed
-                c.create_line(mx, y - self.px(2), mx, y + bar + self.px(2), fill=MUTED, width=max(1, self.px(1.5)))
+            self.round_rect(x, y, x + max(bar, w * min(used, 100) / 100), y + bar, bar / 2,
+                            fill=bar_color(used, accent), outline="")
+        elapsed = pace(win, now)
+        if elapsed is not None:  # pace marker: where usage would be if spent evenly over the window
+            mx = x + w * elapsed
+            c.create_line(mx, y - self.px(2), mx, y + bar + self.px(2), fill=MUTED, width=max(1, self.px(1.5)))
         return y + bar + self.px(9)
 
     def draw_agent(self, a: Agent, x, y, w, now, depth: int) -> float:
@@ -434,15 +471,9 @@ class Widget:
             c.create_oval(cx - halo, cy - halo, cx + halo, cy + halo, outline=GREEN_HALO, width=max(1, self.px(1.5)))
         c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
         tx = x0 + 2 * r + self.px(9)
-        if a.state == WORKING:
-            right = a.where if depth == 0 else ""
-        else:
-            right = f"{a.state} {fmt_span(now - a.last_active)}" if a.last_active else ""
-            if depth == 0 and a.where:
-                right = f"{a.where} · {right}" if right else a.where
+        right = agent_side(a, now, depth)
         right_w = self.fonts["small"].measure(right) + self.px(8) if right else 0
-        name = f"{a.kind} · {a.name}" if depth and a.kind else a.name
-        self.text(tx, y, name, "bold" if depth == 0 and a.state == WORKING else font,
+        self.text(tx, y, agent_name(a, depth), "bold" if depth == 0 and a.state == WORKING else font,
                   TEXT if a.state != IDLE else MUTED, width=x + w - tx - right_w)
         if right:
             self.text(x + w, y + (lh - self.lh("small")) / 2, right, "small", DIM, anchor="ne")

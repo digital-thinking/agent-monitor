@@ -93,6 +93,76 @@ def fmt_span(seconds: float) -> str:
     return f"{d}d {h}h"
 
 
+def summary(p: Provider) -> str:
+    """The card's one-line headline: "2 working · 1 idle · 1 sub", or why there is nothing."""
+    agents = p.activity.agents
+    if not agents:
+        return p.activity.empty_text or ("nothing recent" if p.activity.processes else "not running")
+    counts = {WORKING: 0, WAITING: 0, IDLE: 0}
+    subs = 0
+    for a in agents:
+        counts[a.state] = counts.get(a.state, 0) + 1
+        subs += sum(1 for c in a.children if c.state != IDLE)
+    parts = [f"{n} {s}" for s, n in counts.items() if n]
+    if subs:
+        parts.append(f"{subs} sub")
+    return " · ".join(parts)
+
+
+def window_text(win: Window, now: float) -> tuple[str, str]:
+    """Left label and right value of a usage bar: ("5-hour", "42%  ·  resets in 2h 05m")."""
+    label = {"5h": "5-hour", "7d": "Weekly"}.get(win.label, win.label)
+    if win.group:
+        label = f"{win.group} · {label}"
+    used = win.used or 0.0
+    if win.state == "untouched":
+        right = "0% · not started"
+    elif win.state == "reset":
+        right = f"reset {fmt_span(now - win.resets_at)} ago · was {used:.0f}%"
+    else:
+        right = f"{used:.0f}%" + (f"  ·  resets in {fmt_span(win.resets_at - now)}" if win.resets_at else "")
+    return label, right
+
+
+def main_windows(usage: Usage | None) -> list[Window]:
+    """The 5-hour and weekly window of the busiest model group (agy and Codex can have several groups)."""
+    if not usage or not usage.windows:
+        return []
+    groups: dict[str, list[Window]] = {}
+    for win in usage.windows:
+        groups.setdefault(win.group, []).append(win)
+
+    def busiest(wins: list[Window]) -> float:
+        used = [win.used or 0.0 for win in wins if win.state != "untouched"]
+        return max(used) if used else -1.0
+
+    wins = max(groups.values(), key=busiest)  # the first group wins a tie
+    by_label = {win.label: win for win in wins}
+    return [by_label[label] for label in ("5h", "7d") if label in by_label] or wins[:2]
+
+
+def pace(win: Window, now: float) -> float | None:
+    """Where usage would be (0..1) if the window's budget were spent evenly up to now."""
+    if win.state != "ok" or not win.resets_at or not win.minutes:
+        return None
+    elapsed = 1 - (win.resets_at - now) / (win.minutes * 60)
+    return elapsed if 0 < elapsed < 1 else None
+
+
+def agent_name(a: Agent, depth: int) -> str:
+    return f"{a.kind} · {a.name}" if depth and a.kind else a.name
+
+
+def agent_side(a: Agent, now: float, depth: int) -> str:
+    """Right-hand text of an agent row: its folder, and how long it has been idle or waiting."""
+    if a.state == WORKING:
+        return a.where if depth == 0 else ""
+    right = f"{a.state} {fmt_span(now - a.last_active)}" if a.last_active else ""
+    if depth == 0 and a.where:
+        right = f"{a.where} · {right}" if right else a.where
+    return right
+
+
 def mtime(path: str) -> float | None:
     try:
         return os.path.getmtime(path)

@@ -9,8 +9,9 @@ import logging
 import logging.handlers
 import os
 import sys
+import time
 
-from . import __version__, config, monitors
+from . import __version__, config, kindle, monitors
 from .collector import Collector
 
 _mutex = None
@@ -43,12 +44,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--monitor", type=int, help="monitor number to show on (see --list-monitors)")
     parser.add_argument("--screen", action="store_true", help="fullscreen on --monitor (default: last external)")
     parser.add_argument("--widget", action="store_true", help="widget mode (leave fullscreen)")
+    parser.add_argument("--kindle", action="store_true",
+                        help="also show the monitor on a Kindle Fire connected over adb (remembered)")
+    parser.add_argument("--no-kindle", action="store_true", help="stop showing it on the Kindle (remembered)")
+    parser.add_argument("--no-window", action="store_true",
+                        help="no desktop widget, only the Kindle; runs until Ctrl+C")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
 
     monitors.set_dpi_awareness()
     state = config.state_dir()
-    setup_logging(state, console=args.json or args.list_monitors)
+    setup_logging(state, console=args.json or args.list_monitors or args.no_window)
 
     if args.list_monitors:
         for mon in monitors.list_monitors():
@@ -65,26 +71,52 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not single_instance():
-        if sys.platform == "win32":
+        if args.no_window:
+            print("Agent Monitor is already running; switch on \"Show on Kindle\" in its menu.", file=sys.stderr)
+        elif sys.platform == "win32":
             ctypes.windll.user32.MessageBoxW(None, "Agent Monitor is already running.\n"
                                              "Right-click it for options.", "Agent Monitor", 0x40)
         return 1
 
+    if args.kindle or args.no_kindle:
+        cfg["kindle"] = bool(args.kindle)
     if args.screen:
         cfg["mode"], cfg["monitor"] = "screen", args.monitor
     elif args.widget or args.monitor:
         cfg["mode"] = "widget"
-    config.save(cfg)
+    if not args.no_window:
+        config.save(cfg)
+
+    collector = Collector(cfg, state)
+    collector.start()
+    mirror = kindle.Mirror(collector, cfg, state)
+    if args.no_window:
+        return run_headless(mirror)
+    if cfg["kindle"]:
+        mirror.start()
 
     import tkinter as tk
     from .widget import Widget
 
     root = tk.Tk()
-    collector = Collector(cfg, state)
-    collector.start()
-    Widget(root, collector, cfg, place_on=args.monitor if not args.screen else None)
+    Widget(root, collector, cfg, place_on=args.monitor if not args.screen else None, mirror=mirror)
     root.mainloop()
     return 0
+
+
+def run_headless(mirror: kindle.Mirror) -> int:
+    """Kindle only: print each change of the Kindle status until Ctrl+C."""
+    mirror.start()
+    print("Showing Agent Monitor on the Kindle. Ctrl+C stops.", flush=True)
+    last = None
+    try:
+        while True:
+            if mirror.status != last:
+                last = mirror.status
+                print(f"{time.strftime('%H:%M:%S')}  Kindle: {last}", flush=True)
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 0
 
 
 if __name__ == "__main__":
