@@ -25,6 +25,21 @@ Double-clicking `agent-monitor.pyw` starts the widget as well. Only one widget r
 Start at login (opt-in): `scripts\install-autostart.ps1` (extra arguments are passed on, e.g. `--screen --monitor 2`);
 undo with `scripts\uninstall-autostart.ps1`.
 
+## Setup for Claude usage
+
+Claude's plan usage reaches the widget through the statusline. Put the wrapper in front of your statusline command
+in `~/.claude/settings.json` (leave out `<your statusline command>` if you have none):
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "bash /path/to/agent-monitor/scripts/statusline-capture.sh <your statusline command>"
+}
+```
+
+Without it the Claude card shows "no statusline snapshot yet"; everything else works without setup. Codex, agy and
+Ollama are found on `PATH` and in their usual folders.
+
 ## What it shows
 
 One card per tool. Each card has its usage windows (where the tool has any), then its sessions:
@@ -50,10 +65,11 @@ their own usual calls. No files under `~/.claude`, `~/.codex` or `~/.gemini` are
 shared-memory index (`-shm`) that SQLite updates for every reader of a WAL database: Codex's state database and
 agy's summaries database are read that way.
 
-- **Claude usage:** `~/.claude/usage/statusline.json`. A statusline wrapper (`~/.claude/usage/statusline-capture.sh`,
-  set as `statusLine.command`) saves the JSON that Claude Code passes to the statusline on every refresh. The
-  numbers are account-wide and as fresh as the last refresh in any session; the card shows their age. Usage on
-  claude.ai between refreshes is not seen. A window whose reset time has passed shows "reset … ago".
+- **Claude usage:** `~/.claude/usage/statusline.json`. Claude Code passes a JSON object, including
+  `rate_limits`, to the statusline command on every refresh. `scripts/statusline-capture.sh` saves it and then hands
+  it on to your real statusline command (see [Setup](#setup-for-claude-usage)). The numbers are account-wide and as
+  fresh as the last refresh in any session; the card shows their age. Usage on claude.ai between refreshes is not
+  seen. A window whose reset time has passed shows "reset … ago".
 - **Claude activity:** `~/.claude/sessions/<pid>.json` (a file counts only while its process is alive and started
   at the recorded time) and the session transcripts. A subagent counts as running while its `.meta.json` has no
   `finished` field and its transcript changed within 30 min.
